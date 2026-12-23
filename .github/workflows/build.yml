@@ -2,7 +2,7 @@ name: Build FairDumpPatch
 
 on:
   push:
-    paths: ['patch.m', 'test_app.m', 'TestApp-Info.plist', '.github/workflows/build.yml']
+    paths: ['patch.m', 'test_app.m', 'TestApp-Info.plist', 'add_privacy.py', '.github/workflows/build.yml']
   workflow_dispatch:
 
 permissions:
@@ -12,10 +12,15 @@ jobs:
   build:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - name: Check privacy script
+        run: python3 -m py_compile add_privacy.py
 
       - name: Fetch fishhook
-        run: git clone --depth 1 https://github.com/facebook/fishhook
+        run: |
+          git clone --filter=blob:none --no-checkout https://github.com/facebook/fishhook
+          git -C fishhook checkout aadc161ac3b80db07a9908851839a17ba63a9eb1
 
       - name: Compile
         run: |
@@ -31,7 +36,7 @@ jobs:
           file FairDumpPatch.dylib
           otool -L FairDumpPatch.dylib
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: FairDumpPatch
           path: FairDumpPatch.dylib
@@ -53,7 +58,7 @@ jobs:
           codesign -f -s - $APP
           zip -qry FDPTest.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: FDPTest
           path: FDPTest.ipa

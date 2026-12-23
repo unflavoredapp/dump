@@ -6,6 +6,7 @@
 //
 // Build (macOS with Xcode):
 //   git clone https://github.com/facebook/fishhook
+//   git -C fishhook checkout aadc161ac3b80db07a9908851839a17ba63a9eb1
 //   xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
 //     -dynamiclib -fobjc-arc -framework Foundation -framework NetworkExtension -framework Security -framework UIKit -Ifishhook \
 //     -install_name @rpath/FairDumpPatch.dylib -o FairDumpPatch.dylib patch.m fishhook/fishhook.c
@@ -51,9 +52,13 @@ static void hookAppGroups(void) {
         NSURL *url = orig(fm, sel, group);
         if (url || !group) return url;
 
-        // Fallback: a private folder inside this process's sandbox
+        // Fallback: a private folder inside this process's sandbox.
+        // Use only the last path component so a group id cannot escape that folder.
+        NSString *name = group.lastPathComponent;
+        if (name.length == 0 || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return nil;
+
         NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:
-            [@"Library/FakeAppGroups" stringByAppendingPathComponent:group]];
+            [@"Library/FakeAppGroups" stringByAppendingPathComponent:name]];
         [fm createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil];
         NSLog(@"[FairDumpPatch] app group fallback: %@", group);
         return [NSURL fileURLWithPath:path isDirectory:YES];
@@ -74,7 +79,8 @@ static void hookTunnelList(void) {
     method_setImplementation(m, imp_implementationWithBlock(^(id self, Done done) {
         orig(self, sel, ^(NSArray *managers, NSError *error) {
             if (error) NSLog(@"[FairDumpPatch] tunnel load failed: %@", error);
-            if (done) done(error ? @[] : managers, nil);
+            // Keep the error. An empty list avoids a nil dereference if the caller ignores it.
+            if (done) done(managers ?: @[], error);
         });
     }));
 }
@@ -92,7 +98,7 @@ static void hookVPNLoad(void) {
     method_setImplementation(m, imp_implementationWithBlock(^(id self, Done done) {
         orig(self, sel, ^(NSError *error) {
             if (error) NSLog(@"[FairDumpPatch] VPN load failed: %@", error);
-            if (done) done(nil);
+            if (done) done(error);
         });
     }));
 }
@@ -149,9 +155,11 @@ static void hookCloudKit(void) {
     if (!cls) return;
 
     Method def = class_getClassMethod(cls, NSSelectorFromString(@"defaultContainer"));
-    NSArray *allowed = entitlement(@"com.apple.developer.icloud-container-identifiers");
-    BOOL hasCloud = entitlement(@"com.apple.developer.icloud-services") && allowed;
+    id containers = entitlement(@"com.apple.developer.icloud-container-identifiers");
+    NSArray *allowed = [containers isKindOfClass:[NSArray class]] ? containers : nil;
+    BOOL hasCloud = entitlement(@"com.apple.developer.icloud-services") && allowed.count > 0;
 
+    // Returning nil avoids the entitlement abort. Callers must tolerate a nil container.
     if (def && !hasCloud) method_setImplementation(def, imp_implementationWithBlock(^id(id self) {
         NSLog(@"[FairDumpPatch] blocked CKContainer default");
         return nil;
@@ -164,7 +172,7 @@ static void hookCloudKit(void) {
     typedef id (*Fn)(id, SEL, NSString *);
     Fn orig = (Fn)method_getImplementation(named);
     method_setImplementation(named, imp_implementationWithBlock(^id(id self, NSString *ident) {
-        if (hasCloud && [allowed containsObject:ident]) return orig(self, sel, ident);
+        if (hasCloud && ident && [allowed containsObject:ident]) return orig(self, sel, ident);
         NSLog(@"[FairDumpPatch] blocked CKContainer %@", ident);
         return nil;
     }));
@@ -207,18 +215,21 @@ static NSDictionary *noGroup(CFDictionaryRef query) {
 }
 
 static OSStatus newAdd(CFDictionaryRef q, CFTypeRef *result) {
+    if (!origAdd) return errSecMissingEntitlement;
     OSStatus s = origAdd(q, result);
     if (s != errSecMissingEntitlement || !q) return s;
     return origAdd((__bridge CFDictionaryRef)noGroup(q), result);
 }
 
 static OSStatus newCopy(CFDictionaryRef q, CFTypeRef *result) {
+    if (!origCopy) return errSecMissingEntitlement;
     OSStatus s = origCopy(q, result);
     if (s != errSecMissingEntitlement || !q) return s;
     return origCopy((__bridge CFDictionaryRef)noGroup(q), result);
 }
 
 static OSStatus newUpdate(CFDictionaryRef q, CFDictionaryRef attrs) {
+    if (!origUpdate) return errSecMissingEntitlement;
     OSStatus s = origUpdate(q, attrs);
     if (s != errSecMissingEntitlement || !q || !attrs) return s;
     return origUpdate((__bridge CFDictionaryRef)noGroup(q),
@@ -226,6 +237,7 @@ static OSStatus newUpdate(CFDictionaryRef q, CFDictionaryRef attrs) {
 }
 
 static OSStatus newDelete(CFDictionaryRef q) {
+    if (!origDelete) return errSecMissingEntitlement;
     OSStatus s = origDelete(q);
     if (s != errSecMissingEntitlement || !q) return s;
     return origDelete((__bridge CFDictionaryRef)noGroup(q));

@@ -59,7 +59,9 @@
     NSDictionary *item = @{
         (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
         (__bridge id)kSecAttrService: @"fdp.test",
+        (__bridge id)kSecAttrAccount: @"fdp",
         (__bridge id)kSecAttrAccessGroup: @"ABCDE12345.fdp.missing",
+        (__bridge id)kSecValueData: [@"ok" dataUsingEncoding:NSUTF8StringEncoding],
     };
     OSStatus status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
     [self log:[NSString stringWithFormat:@"Keychain add: %d (0 = saved, -25299 = already saved)", (int)status]];
