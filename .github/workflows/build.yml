@@ -1,0 +1,60 @@
+name: Build FairDumpPatch
+
+on:
+  push:
+    paths: ['patch.m', 'test_app.m', 'TestApp-Info.plist', '.github/workflows/build.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Fetch fishhook
+        run: git clone --depth 1 https://github.com/facebook/fishhook
+
+      - name: Compile
+        run: |
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -dynamiclib -fobjc-arc -Wall \
+            -framework Foundation -framework NetworkExtension -framework Security -framework UIKit -Ifishhook \
+            -install_name @rpath/FairDumpPatch.dylib \
+            -o FairDumpPatch.dylib patch.m fishhook/fishhook.c
+
+      - name: Ad-hoc sign and check
+        run: |
+          codesign -f -s - FairDumpPatch.dylib
+          file FairDumpPatch.dylib
+          otool -L FairDumpPatch.dylib
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FairDumpPatch
+          path: FairDumpPatch.dylib
+          if-no-files-found: error
+
+      - name: Build test app
+        run: |
+          APP=Payload/FDPTest.app
+          mkdir -p $APP/Frameworks
+          cp FairDumpPatch.dylib $APP/Frameworks/
+          cp TestApp-Info.plist $APP/Info.plist
+          xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=14.0 \
+            -fobjc-arc -Wall \
+            -framework Foundation -framework UIKit -framework Security \
+            -framework CloudKit -framework Intents -framework NetworkExtension \
+            -Wl,-rpath,@executable_path/Frameworks \
+            -o $APP/FDPTest test_app.m FairDumpPatch.dylib
+          codesign -f -s - $APP/Frameworks/FairDumpPatch.dylib
+          codesign -f -s - $APP
+          zip -qry FDPTest.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FDPTest
+          path: FDPTest.ipa
+          if-no-files-found: error
